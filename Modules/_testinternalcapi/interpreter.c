@@ -6,6 +6,7 @@
 #endif
 
 #include "../../Python/ceval.h"
+#include "pycore_descrobject.h"  // _PyPropertyObject
 
 #include "../../Python/ceval_macros.h"
 

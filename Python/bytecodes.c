@@ -3033,17 +3033,37 @@ dummy_func(
             _LOAD_ATTR_CLASS +
             _PUSH_NULL_CONDITIONAL;
 
-        op(_LOAD_ATTR_PROPERTY_FRAME, (func_version/2, fget/4, owner -- new_frame)) {
+        op(_CHECK_ATTR_PROPERTY, (func_version/2, descr/4, owner -- owner, getter)) {
             assert((oparg & 1) == 0);
-            assert(Py_IS_TYPE(fget, &PyFunction_Type));
+            assert(Py_IS_TYPE(descr, &PyProperty_Type));
+            /* The cached pointer is the property descriptor itself, kept alive
+             * by _GUARD_TYPE_VERSION.  Read its getter live instead of caching a
+             * borrowed pointer to it: replacing the getter in place via
+             * property.__init__() does not bump the type version, so a cached
+             * getter pointer could dangle (gh-162079).  Reading it live also
+             * matches the unspecialized path (property_descr_get), so this has
+             * the same thread-safety as an ordinary property access. */
+            PyObject *fget = FT_ATOMIC_LOAD_PTR_ACQUIRE(
+                ((_PyPropertyObject *)descr)->prop_get);
+            EXIT_IF(fget == NULL);
+            EXIT_IF(!Py_IS_TYPE(fget, &PyFunction_Type));
             PyFunctionObject *f = (PyFunctionObject *)fget;
+            /* func_version is copied from the getter's code object co_version,
+             * so a match proves the live getter has the same code (and thus the
+             * same single-positional-argument signature) as the one validated
+             * at specialization time; a getter replaced with different code
+             * deopts here instead. */
             EXIT_IF(FT_ATOMIC_LOAD_UINT32_RELAXED(f->func_version) != func_version);
             PyCodeObject *code = (PyCodeObject *)f->func_code;
             EXIT_IF(!_PyThreadState_HasStackSpace(tstate, code->co_framesize));
+            getter = PyStackRef_FromPyObjectNew(fget);
+        }
+
+        op(_LOAD_ATTR_PROPERTY_FRAME, (owner, getter -- new_frame)) {
             STAT_INC(LOAD_ATTR, hit);
-            _PyInterpreterFrame *pushed_frame = _PyFrame_PushUnchecked(tstate, PyStackRef_FromPyObjectNew(fget), 1, frame);
+            _PyInterpreterFrame *pushed_frame = _PyFrame_PushUnchecked(tstate, getter, 1, frame);
             pushed_frame->localsplus[0] = owner;
-            DEAD(owner);
+            INPUTS_DEAD();
             new_frame = PyStackRef_Wrap(pushed_frame);
         }
 
@@ -3053,6 +3073,7 @@ dummy_func(
             _GUARD_TYPE_VERSION +
             _CHECK_PEP_523 +
             _CHECK_RECURSION_REMAINING +
+            _CHECK_ATTR_PROPERTY +
             _LOAD_ATTR_PROPERTY_FRAME +
             _SAVE_RETURN_OFFSET +
             _PUSH_FRAME;

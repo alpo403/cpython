@@ -9435,6 +9435,7 @@
             INSTRUCTION_STATS(LOAD_ATTR_PROPERTY);
             static_assert(INLINE_CACHE_ENTRIES_LOAD_ATTR == 9, "incorrect cache size");
             _PyStackRef owner;
+            _PyStackRef getter;
             _PyStackRef new_frame;
             /* Skip 1 cache entry */
             // _GUARD_TYPE_VERSION
@@ -9465,12 +9466,24 @@
                     JUMP_TO_PREDICTED(LOAD_ATTR);
                 }
             }
-            // _LOAD_ATTR_PROPERTY_FRAME
+            // _CHECK_ATTR_PROPERTY
             {
                 uint32_t func_version = read_u32(&this_instr[4].cache);
-                PyObject *fget = read_obj(&this_instr[6].cache);
+                PyObject *descr = read_obj(&this_instr[6].cache);
                 assert((oparg & 1) == 0);
-                assert(Py_IS_TYPE(fget, &PyFunction_Type));
+                assert(Py_IS_TYPE(descr, &PyProperty_Type));
+                PyObject *fget = FT_ATOMIC_LOAD_PTR_ACQUIRE(
+                    ((_PyPropertyObject *)descr)->prop_get);
+                if (fget == NULL) {
+                    UPDATE_MISS_STATS(LOAD_ATTR);
+                    assert(_PyOpcode_Deopt[opcode] == (LOAD_ATTR));
+                    JUMP_TO_PREDICTED(LOAD_ATTR);
+                }
+                if (!Py_IS_TYPE(fget, &PyFunction_Type)) {
+                    UPDATE_MISS_STATS(LOAD_ATTR);
+                    assert(_PyOpcode_Deopt[opcode] == (LOAD_ATTR));
+                    JUMP_TO_PREDICTED(LOAD_ATTR);
+                }
                 PyFunctionObject *f = (PyFunctionObject *)fget;
                 if (FT_ATOMIC_LOAD_UINT32_RELAXED(f->func_version) != func_version) {
                     UPDATE_MISS_STATS(LOAD_ATTR);
@@ -9483,8 +9496,12 @@
                     assert(_PyOpcode_Deopt[opcode] == (LOAD_ATTR));
                     JUMP_TO_PREDICTED(LOAD_ATTR);
                 }
+                getter = PyStackRef_FromPyObjectNew(fget);
+            }
+            // _LOAD_ATTR_PROPERTY_FRAME
+            {
                 STAT_INC(LOAD_ATTR, hit);
-                _PyInterpreterFrame *pushed_frame = _PyFrame_PushUnchecked(tstate, PyStackRef_FromPyObjectNew(fget), 1, frame);
+                _PyInterpreterFrame *pushed_frame = _PyFrame_PushUnchecked(tstate, getter, 1, frame);
                 pushed_frame->localsplus[0] = owner;
                 new_frame = PyStackRef_Wrap(pushed_frame);
             }

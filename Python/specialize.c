@@ -869,8 +869,12 @@ do_specialize_instance_load_attr(PyObject* owner, _Py_CODEUNIT* instr, PyObject*
             assert(tp_version != 0);
             write_u32(lm_cache->type_version, tp_version);
             write_u32(lm_cache->keys_version, func_version);
-            /* borrowed */
-            write_ptr(lm_cache->descr, fget);
+            /* Cache the property descriptor (borrowed; kept valid by the type
+             * version guard), not its getter: the getter can be replaced in
+             * place by property.__init__() without bumping the type version,
+             * which would leave a cached getter pointer dangling (gh-162079).
+             * _LOAD_ATTR_PROPERTY_FRAME reads prop_get live from this. */
+            write_ptr(lm_cache->descr, descr);
             specialize(instr, LOAD_ATTR_PROPERTY);
             return 0;
         }

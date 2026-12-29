@@ -1,6 +1,7 @@
 /* Execute compiled code */
 
 #include "ceval.h"
+#include "pycore_descrobject.h"  // _PyPropertyObject
 #include "pycore_long.h"
 
 #ifdef __NetBSD__

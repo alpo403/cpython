@@ -412,6 +412,43 @@ class TestLoadAttrCache(unittest.TestCase):
             with self.assertRaises(TypeError):
                 f(o)
 
+    @requires_specialization
+    def test_load_attr_property_getter_replaced_in_place(self):
+        # gh-162079: LOAD_ATTR_PROPERTY used to cache a borrowed pointer to the
+        # property's getter.  Replacing the getter in place with
+        # property.__init__() does not bump the owning type's version, so the
+        # cached pointer could dangle, causing a use-after-free crash.
+        class C:
+            @property
+            def x(self):
+                return "old"
+
+        def f(o):
+            return o.x
+
+        o = C()
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(f(o), "old")
+
+        # Replace the getter in place; the old getter is freed.
+        C.__dict__["x"].__init__(lambda self: "new")
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(f(o), "new")
+
+        # Replacing with a non-function getter must deopt, not crash.
+        class Getter:
+            def __call__(self, inst):
+                return "viacall"
+        C.__dict__["x"].__init__(Getter())
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            self.assertEqual(f(o), "viacall")
+
+        # Removing the getter entirely must raise, not crash.
+        C.__dict__["x"].__init__()
+        for _ in range(_testinternalcapi.SPECIALIZATION_THRESHOLD):
+            with self.assertRaises(AttributeError):
+                f(o)
+
 
 class TestLoadMethodCache(unittest.TestCase):
     def test_descriptor_added_after_optimization(self):
